@@ -45,6 +45,8 @@ class Event:
     cal_color: str = ""  # the calendar's colour
     uid: str = ""        # iCalendar UID and the start of this instance: how Google colours are matched
     instance: str = ""
+    source_id: str = ""
+    recurring: bool = False
 
     def __post_init__(self):
         if not self.cal_color:
@@ -108,8 +110,10 @@ def _clean_text(value):
     return text.replace("&nbsp;", " ").replace("&amp;", "&").strip()
 
 
-def parse_ics(data, cal_name, color, start, end):
+def parse_ics(data, cal_name, color, start, end, source_id=""):
     cal = icalendar.Calendar.from_ical(data)
+    recurring_uids = {str(c.get("UID", "")) for c in cal.walk("VEVENT")
+                      if any(k in c for k in ("RRULE", "RDATE", "RECURRENCE-ID"))}
     events = []
     for comp in recurring_ical_events.of(cal, skip_bad_series=True).between(start, end):
         if str(comp.get("STATUS", "")).upper() == "CANCELLED" or "DTSTART" not in comp:
@@ -125,6 +129,8 @@ def parse_ics(data, cal_name, color, start, end):
         s, e = _local(dtstart), _local(dtend)
         rid = comp.get("RECURRENCE-ID")
         events.append(Event(
+            source_id=source_id,
+            recurring=str(comp.get("UID", "")) in recurring_uids,
             uid=str(comp.get("UID", "")),
             instance=googlecolors.instance_key(rid.dt if rid is not None and hasattr(rid, "dt") else dtstart),
             title=str(comp.get("SUMMARY", "")).strip() or "(No title)",
@@ -183,7 +189,8 @@ def _fetch_feed(feed, start, end):
             raise
         data = cache.read_bytes()
         warning = f"{name}: {error_text(e)} (showing saved copy)"
-    return parse_ics(data, name, normalize_color(feed.get("color")) or PALETTE[0], start, end), warning
+    return parse_ics(data, name, normalize_color(feed.get("color")) or PALETTE[0],
+                     start, end, "ics:" + feed["id"]), warning
 
 
 # ------------------------------------------------ online accounts (EDS)
@@ -285,7 +292,7 @@ def _fetch_eds(ECal, src, info, start, end, refresh):
     title = info.name
     if info.account and info.account != info.name and info.backend not in ("local", "contacts"):
         title += f" ({info.account})"  # tells apart calendars of different Google accounts
-    return parse_ics(ics.encode(), title, info.color, start, end)
+    return parse_ics(ics.encode(), title, info.color, start, end, "eds:" + info.uid)
 
 
 # ---------------------------------------------------------------------- main
