@@ -7,11 +7,12 @@ it and dragging an edge or corner resizes it; Done stores the geometry.
 
 import calendar
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
-from . import config, sources, style
+from . import config, reminders, sources, style
 from .views import (ListView, MonthView, TimeGridView, covers_whole_day, esc, flat_button,
                     label, linkify, local_midnight)
 
@@ -67,6 +68,9 @@ class DeskCalWindow(Gtk.ApplicationWindow):
         self._shown_views = []
         self._paned_h = 0
         self._ratio_key = None
+        self.reminders = reminders.Scheduler()
+        self._reminder_pool = ThreadPoolExecutor(max_workers=2)
+        self.reminder_errors = {}
 
         self._setup_window()
         self.css = Gtk.CssProvider()
@@ -679,6 +683,7 @@ class DeskCalWindow(Gtk.ApplicationWindow):
 
     def _tick(self, force=False):
         now = datetime.now()
+        self._check_reminders()
         if self.cfg["clock_24h"]:
             self.clock.set_text(now.strftime("%H:%M"))
         else:
@@ -694,6 +699,44 @@ class DeskCalWindow(Gtk.ApplicationWindow):
             self.render()
         self._last_minute = now.minute
         return True
+
+    def _check_reminders(self):
+        now = datetime.now().astimezone()
+        for key, fingerprint, channel, event in self.reminders.due(
+                self.events, self.cfg["reminders"], now):
+            push = dict(self.cfg["ntfy"])
+            self._reminder_pool.submit(
+                self._deliver_reminder, key, fingerprint, channel, event, push)
+
+    def _deliver_reminder(self, key, fingerprint, channel, event, push):
+        error = None
+        try:
+            if channel == "desktop":
+                reminders.notify_desktop(event)
+            else:
+                if not push["enabled"]:
+                    raise ValueError("Configure an ntfy topic in Settings first.")
+                url = config.lookup_feed_url(push)
+                if not url:
+                    raise ValueError("Configure an ntfy topic in Settings first.")
+                reminders.publish(url)
+        except (GLib.Error, ValueError, RuntimeError) as e:
+            error = str(e)
+        GLib.idle_add(self._reminder_finished, key, fingerprint, channel, error)
+
+    def _reminder_finished(self, key, fingerprint, channel, error):
+        self.reminders.finished(fingerprint, datetime.now().astimezone(), error is None)
+        if error:
+            self.reminder_errors[channel] = f"{channel} reminder: {error}"
+            print(f"deskcal: {self.reminder_errors[channel]}")
+        else:
+            self.reminder_errors.pop(channel, None)
+            rule = self.cfg["reminders"].get(key)
+            if rule is not None:
+                rule["sent"] = (rule.get("sent", []) + [fingerprint])[-2:]
+                config.save(self.cfg)
+        self.render()
+        return False
 
     def _refresh_timer(self):
         self.refresh(from_server=True)
@@ -753,6 +796,7 @@ class DeskCalWindow(Gtk.ApplicationWindow):
         self.n_calendars = result.calendars
         self.fetched_range = rng
         self.last_update = datetime.now()
+        self._check_reminders()
         self.by_day = {}
         for ev in self.events:
             ev.color = safe_color(ev.color)
@@ -846,11 +890,12 @@ class DeskCalWindow(Gtk.ApplicationWindow):
         ctx = self.status.get_style_context()
         if self.fetching:
             return
-        if self.errors:
+        errors = self.errors + list(self.reminder_errors.values())
+        if errors:
             ctx.add_class("error")
-            more = f" (+{len(self.errors) - 1})" if len(self.errors) > 1 else ""
-            self.status.set_text("⚠ " + self.errors[0] + more)
-            self.status.set_tooltip_text("\n".join(self.errors))
+            more = f" (+{len(errors) - 1})" if len(errors) > 1 else ""
+            self.status.set_text("⚠ " + errors[0] + more)
+            self.status.set_tooltip_text("\n".join(errors))
         else:
             ctx.remove_class("error")
             self.status.set_tooltip_text(None)
@@ -926,6 +971,39 @@ class DeskCalWindow(Gtk.ApplicationWindow):
         if ev.description:
             desc = ev.description if len(ev.description) < 1500 else ev.description[:1500] + "…"
             add(linkify(desc), ("pop-meta",), selectable=True)
+        key = reminders.event_key(ev)
+        if key:
+            rule = self.cfg["reminders"].get(key, {})
+            add("Reminder for this occurrence (local to DeskCal)", ("pop-meta",))
+            row = Gtk.Box(spacing=8)
+            minutes = Gtk.SpinButton.new_with_range(0, 1440, 1)
+            minutes.set_value(rule.get("minutes", 10))
+            row.pack_start(minutes, False, False, 0)
+            row.pack_start(Gtk.Label(label="minutes before"), False, False, 0)
+            box.pack_start(row, False, False, 0)
+            desktop = Gtk.CheckButton(label="Ubuntu desktop notification")
+            desktop.set_active(rule.get("desktop", False))
+            push = Gtk.CheckButton(label="ntfy phone notification (configure in Settings)")
+            push.set_active(rule.get("push", False))
+            box.pack_start(desktop, False, False, 0)
+            box.pack_start(push, False, False, 0)
+            save = Gtk.Button(label="Save reminder")
+
+            def save_reminder(*_):
+                previous = self.cfg["reminders"].get(key, {})
+                updated = {"minutes": minutes.get_value_as_int(),
+                           "desktop": desktop.get_active(), "push": push.get_active(),
+                           "sent": previous.get("sent", [])}
+                if updated["desktop"] or updated["push"]:
+                    self.cfg["reminders"][key] = updated
+                else:
+                    self.cfg["reminders"].pop(key, None)
+                config.save(self.cfg)
+                pop.popdown()
+                self._check_reminders()
+
+            save.connect("clicked", save_reminder)
+            box.pack_start(save, False, False, 0)
         day_shown = (self.split_bottom if self.split else self.view) == "day"
         if not (day_shown and ev.start.date() == self.cursor):
             open_day = flat_button(Gtk.Label(label="Open day"), classes=("pill",))

@@ -16,6 +16,8 @@ from pathlib import Path
 
 import gi
 
+from . import reminders
+
 gi.require_version("Secret", "1")
 from gi.repository import Secret  # noqa: E402
 
@@ -65,6 +67,8 @@ DEFAULTS = {
     # iCal feeds: {"id", "name", "color", "enabled"} (+ "url" only when the
     # keyring is unavailable).
     "ics": [],
+    "reminders": {},
+    "ntfy": {"id": "reminder-ntfy", "name": "ntfy reminders", "enabled": False},
 }
 
 
@@ -126,6 +130,13 @@ def sanitize(cfg):
         else list(DEFAULTS["eds_hidden"])
     feeds = cfg.get("ics")
     cfg["ics"] = [f for f in map(_clean_feed, feeds) if f] if isinstance(feeds, list) else []
+    cfg["reminders"] = reminders.clean_rules(cfg.get("reminders", {}))
+    push = cfg.get("ntfy")
+    cfg["ntfy"] = dict(DEFAULTS["ntfy"])
+    if isinstance(push, dict) and isinstance(push.get("url"), str):
+        cfg["ntfy"]["url"] = push["url"]
+    if isinstance(push, dict) and isinstance(push.get("enabled"), bool):
+        cfg["ntfy"]["enabled"] = push["enabled"]
     return cfg
 
 

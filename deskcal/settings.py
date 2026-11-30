@@ -6,7 +6,7 @@ from datetime import date, timedelta
 
 from gi.repository import Gdk, GLib, Gtk, Pango
 
-from . import config, sources
+from . import config, reminders, sources
 
 EDS_PACKAGES = "sudo apt install gir1.2-ecal-2.0 gir1.2-edataserver-1.2"
 
@@ -64,6 +64,7 @@ class SettingsWindow(Gtk.Window):
 
         notebook = Gtk.Notebook()
         notebook.append_page(self._calendars_page(), Gtk.Label(label="Calendars"))
+        notebook.append_page(self._reminders_page(), Gtk.Label(label="Reminders"))
         notebook.append_page(self._appearance_page(), Gtk.Label(label="Position & appearance"))
         self.add(notebook)
 
@@ -93,6 +94,56 @@ class SettingsWindow(Gtk.Window):
         self._save_source = None
         config.save(self.cfg)
         return False
+
+    def _reminders_page(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_border_width(18)
+        box.pack_start(_heading("Per-event reminders"), False, False, 0)
+        box.pack_start(_note(
+            "Click an event to enable a desktop notification, a phone notification, or both, "
+            "and choose how many minutes before it starts. This applies only to that occurrence "
+            "and does not change Google, Outlook or other calendars.\n"
+            "DeskCal must be running and your computer awake. After waking, reminders catch up "
+            "until five minutes after the event starts."), False, False, 0)
+        box.pack_start(_heading("Phone notifications with ntfy (optional)"), False, False, 0)
+        box.pack_start(_note(
+            "Install the ntfy iPhone or Android app and subscribe to the same HTTPS topic URL. "
+            "Use an unguessable topic or a private server: public topics can be read by anyone "
+            "who knows their name. Only a generic reminder is sent, never event details.\n"
+            "This is push notification delivery, not SMS or iMessage. Self-hosted iPhone delivery "
+            "requires ntfy's upstream push configuration; phone settings can delay alerts.\n"
+            "The URL is kept in the keyring, or in your private config file if no keyring is "
+            "available. Clear the URL to disconnect."), False, False, 0)
+        entry = Gtk.Entry()
+        entry.set_visibility(False)
+        entry.set_placeholder_text("https://ntfy.sh/your-unguessable-topic")
+        if self.cfg["ntfy"]["enabled"]:
+            entry.set_text(config.lookup_feed_url(self.cfg["ntfy"]) or "")
+        box.pack_start(entry, False, False, 0)
+        status = Gtk.Label(xalign=0)
+        status.set_line_wrap(True)
+        button = Gtk.Button(label="Save topic")
+        button.set_halign(Gtk.Align.START)
+
+        def save_topic(*_):
+            url = entry.get_text().strip()
+            try:
+                if url:
+                    reminders.validate_push_url(url)
+                    config.store_feed_url(self.cfg["ntfy"], url)
+                    self.cfg["ntfy"]["enabled"] = True
+                else:
+                    self.cfg["ntfy"]["enabled"] = False
+                config.save(self.cfg)
+            except (ValueError, OSError) as e:
+                status.set_text(str(e))
+                return
+            status.set_text("Topic saved." if url else "Phone notifications disconnected.")
+
+        button.connect("clicked", save_topic)
+        box.pack_start(button, False, False, 0)
+        box.pack_start(status, False, False, 0)
+        return box
 
     # -------------------------------------------------------------- calendars
 

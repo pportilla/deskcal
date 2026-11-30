@@ -20,6 +20,8 @@ Nextcloud, CalDAV and iCal calendars.
 - Refreshes periodically and after resume from suspend. Offline it shows the last
   copy it has (iCal links: DeskCal's own saved copy; Online Accounts calendars:
   Evolution's cache).
+- Per-event, local reminders: desktop notifications and optional ntfy phone push,
+  independently enabled for each occurrence without modifying the source calendar.
 
 ## Install
 
@@ -48,6 +50,12 @@ Then *Settings → Online Accounts → Google* (repeat for every Gmail account;
 Microsoft 365, Nextcloud and CalDAV work the same way) and keep *Calendar*
 switched on. DeskCal picks them up automatically; untick the ones you don't
 want in DeskCal's Settings → Calendars.
+
+Online Accounts support depends on your GNOME version and installed Evolution
+backends. In particular, adding Microsoft 365 on Ubuntu 24.04 does not guarantee
+a calendar is exposed to DeskCal. If it is missing, use the Outlook iCal link
+below, or configure a supported Exchange calendar in Evolution first. An
+organization can disable publishing or require administrator consent.
 
 **Option 2: iCal links (no setup, read-only).**
 DeskCal Settings → Calendars → *Add calendar link…*
@@ -83,10 +91,42 @@ A secret calendar address gives read access to that calendar: do not share those
   reachable with that login and on colour fields that Google does not document in detail.
   Google accounts that are not added through Online Accounts (Evolution's own login) are not covered.
 
+## Reminders
+
+Click an event, choose **0–1440 minutes before**, enable **Ubuntu desktop notification**
+and/or **ntfy phone notification**, then **Save reminder**. Uncheck both and save to
+remove it. A reminder belongs to that occurrence in that calendar, not the entire
+recurring series. Calendar renaming does not change its identity. Events without
+an iCalendar UID cannot have reminders. All-day events start at local midnight.
+Reminder settings are local: feeds remain read-only, and alarms in Google or
+Outlook are not imported or changed.
+
+For phone push, install the [ntfy iOS or Android app](https://docs.ntfy.sh/subscribe/phone/),
+subscribe to an HTTPS topic, and enter the same topic URL in **Settings → Reminders**.
+Choose an unguessable topic (anyone who knows a public topic can read and publish
+to it), or use your own server. DeskCal supports topics that do not require a separate
+authorization token. The topic URL is stored using the same keyring/private-file
+handling as calendar links. Only a generic message is sent to ntfy, never the event
+title, time, calendar, attendees or description. No push requests are made unless
+you enable push for an event. Redirects are rejected to avoid forwarding the topic.
+This is **push**, not SMS or iMessage; self-hosted instant iPhone delivery requires
+[ntfy upstream configuration](https://docs.ntfy.sh/config/#ios-instant-notifications).
+
+DeskCal must be running and the computer awake; use `./install.sh --autostart` to
+start at login. Reminders are checked every ten seconds and after calendar refresh.
+After a restart or suspend they catch up until five minutes after the event starts,
+then expire. Successfully submitted channels are saved to avoid repeats after restart;
+a failed channel retries at most three times, at least a minute apart, during this
+window. Failures appear in the widget status and console. A successful request means
+the desktop notification service or ntfy accepted it, not that a phone displayed it.
+Do Not Disturb, network availability and phone settings still apply. A crash between
+delivery and saving, or an ambiguous network timeout, can cause a duplicate.
+
 ## Privacy and the Google login
 
-DeskCal has no server and no analytics; it only talks to your calendar servers. The one thing
-worth knowing is the optional *Google event colours* switch:
+DeskCal has no server and no analytics. It talks to your calendar servers and,
+only for reminders you explicitly enable, your configured ntfy server. The
+optional *Google event colours* switch also deserves explanation:
 
 - It uses the Google login that **GNOME Online Accounts** already holds. DeskCal asks Online
   Accounts for an access token over D-Bus. That token is GNOME's general Google token, not a
@@ -136,9 +176,15 @@ python3 -m venv --system-site-packages .venv      # sees the system PyGObject / 
 PYTHONPATH=. .venv/bin/python -m deskcal          # run from the source tree
 .venv/bin/python tests/test_colors_config.py      # offline tests: colours, iCal, config
 .venv/bin/python tests/test_googlecolors.py       # offline tests of the Google module (fake API)
+.venv/bin/python -m unittest discover -s tests -p 'test_reminders.py'
+dbus-run-session -- xvfb-run -a .venv/bin/python tests/test_reminder_ui.py
 ```
 
-The tests need no display, account, token or network. Layout, drawing and the
+The offline tests need no display, account, token or network. The reminder UI test
+uses a virtual display and a private D-Bus notification service (Ubuntu packages:
+`xvfb dbus-x11`); no account or external network is used. The HTTPS publishing test
+uses `openssl` to generate a temporary local test certificate, and skips if that
+command is unavailable. Layout, drawing and the
 Google connection were additionally checked by hand on a live GNOME session.
 
 Requires GTK 3 with PyGObject (`python3-gi`, `gir1.2-gtk-3.0`, `gir1.2-secret-1`) and,
